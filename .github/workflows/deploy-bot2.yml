@@ -1,0 +1,120 @@
+name: Deploy worker (bot2)
+
+# 第二实例 @zhaoyue_chatbot：与 bot1 同代码，secrets 取自 GitHub environment "bot2"。
+# 独立 Worker（zhaoyue_chatbot）、独立 KV 命名空间、独立自定义域名。
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-deploy-bot2
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: bot2
+    env:
+      WORKER_NAME: ${{ secrets.WORKER_NAME }}
+      KV_NAMESPACE_ID: ${{ secrets.KV_NAMESPACE_ID }}
+      CUSTOM_DOMAIN: ${{ secrets.CUSTOM_DOMAIN }}
+      WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
+      TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+      TG_OWNER_ID: ${{ secrets.TG_OWNER_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate wrangler.ci.toml from sanitized template
+        run: |
+          set -euo pipefail
+          MAIN_FILE=$(grep -oE '^main = "[^"]+"' wrangler.toml | cut -d'"' -f2)
+          COMPAT_DATE=$(grep -oE '^compatibility_date = "[^"]+"' wrangler.toml | cut -d'"' -f2)
+          {
+            echo "name = \"${WORKER_NAME}\""
+            echo "main = \"${MAIN_FILE}\""
+            echo "compatibility_date = \"${COMPAT_DATE}\""
+            if [ -n "$CUSTOM_DOMAIN" ]; then
+              # routes 必须位于任何 [[table]] 头之前（TOML 顶层键）
+              echo "routes = ["
+              echo "  { pattern = \"${CUSTOM_DOMAIN}\", custom_domain = true }"
+              echo "]"
+            fi
+            echo
+            echo "[[kv_namespaces]]"
+            echo "binding = \"KV\""
+            echo "id = \"${KV_NAMESPACE_ID}\""
+          } > wrangler.ci.toml
+          echo "生成的部署配置（脱敏）："
+          sed -E 's/(id = ")[a-f0-9]{8}[a-f0-9]+(")/\1<redacted>\2/' wrangler.ci.toml
+
+      - name: Deploy to Cloudflare Workers
+        id: deploy
+        run: npx --yes wrangler@4 deploy -c wrangler.ci.toml
+
+      - name: Sync worker secrets (BOT_TOKEN / OWNER_ID / WEBHOOK_SECRET)
+        run: |
+          set -e
+          if [ -n "$TG_BOT_TOKEN" ]; then
+            printf '%s' "$TG_BOT_TOKEN" | npx --yes wrangler@4 secret put BOT_TOKEN -c wrangler.ci.toml
+          fi
+          if [ -n "$TG_OWNER_ID" ]; then
+            printf '%s' "$TG_OWNER_ID" | npx --yes wrangler@4 secret put OWNER_ID -c wrangler.ci.toml
+          fi
+          if [ -n "$WEBHOOK_SECRET" ]; then
+            printf '%s' "$WEBHOOK_SECRET" | npx --yes wrangler@4 secret put WEBHOOK_SECRET -c wrangler.ci.toml
+          fi
+
+      - name: Resolve webhook URL
+        id: hook
+        run: |
+          if [ -n "$CUSTOM_DOMAIN" ]; then
+            echo "url=https://${CUSTOM_DOMAIN}/webhook" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::未配置 CUSTOM_DOMAIN secret，跳过 webhook 更新（workers.dev 与 Telegram 存在 TLS 验签问题）"
+            echo "url=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Point Telegram webhook at worker
+        if: steps.hook.outputs.url != '' && env.TG_BOT_TOKEN != ''
+        run: |
+          EXTRA=""
+          if [ -n "$WEBHOOK_SECRET" ]; then EXTRA="&secret_token=${WEBHOOK_SECRET}"; fi
+          RESP=$(curl -s --max-time 30 "https://api.telegram.org/bot${TG_BOT_TOKEN}/setWebhook?url=${{ steps.hook.outputs.url }}&drop_pending_updates=false${EXTRA}")
+          echo "$RESP" | grep -q '"ok":true' || { echo "::error::setWebhook 失败: $RESP"; exit 1; }
+
+      - name: Smoke test
+        id: smoke
+        run: |
+          set -euo pipefail
+          sleep 5
+          if [ -n "$CUSTOM_DOMAIN" ]; then BASE="https://${CUSTOM_DOMAIN}"; else BASE="https://${WORKER_NAME}.${CLOUDFLARE_ACCOUNT_ID:-unknown}.workers.dev"; fi
+          BODY=$(curl -s --max-time 30 "${BASE}/")
+          echo "$BODY" | grep -q '"status":"running"' || { echo "::error::Worker 根路径异常: $BODY"; exit 1; }
+          echo "smoke ok: $BODY"
+
+      - name: Rollback to previous deployment
+        if: failure() && steps.deploy.outcome == 'success' && (steps.hook.outcome == 'failure' || steps.smoke.outcome == 'failure')
+        run: |
+          npx --yes wrangler@4 rollback -c wrangler.ci.toml || echo "::warning::回滚失败，请人工介入"
+          curl -s --max-time 20 "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage" \
+            -H "Content-Type: application/json" \
+            -d "{\"chat_id\":\"${TG_OWNER_ID}\",\"text\":\"🚨 RelayGo(bot2) CI 部署冒烟测试失败，已尝试回滚到上一版本，请检查 Actions 日志\"}" || true
+
+      - name: Notify owner (failure)
+        if: failure() && steps.deploy.outcome == 'failure'
+        run: |
+          curl -s --max-time 20 "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage" \
+            -H "Content-Type: application/json" \
+            -d "{\"chat_id\":\"${TG_OWNER_ID}\",\"text\":\"🚨 RelayGo(bot2) CI 部署失败（构建/上传阶段），线上仍是上一版本，请检查 Actions 日志\"}" || true
+
+      - name: Notify owner (success)
+        if: success()
+        run: |
+          curl -s --max-time 20 "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage" \
+            -H "Content-Type: application/json" \
+            -d "{\"chat_id\":\"${TG_OWNER_ID}\",\"text\":\"✅ RelayGo(bot2) 已自动部署上线（${GITHUB_SHA::7}），冒烟测试通过\"}" || true
