@@ -56,6 +56,19 @@ jobs:
         id: deploy
         run: npx --yes wrangler@4 deploy -c wrangler.ci.toml
 
+      - name: Sync worker secrets (BOT_TOKEN / OWNER_ID / WEBHOOK_SECRET)
+        run: |
+          set -e
+          if [ -n "$TG_BOT_TOKEN" ]; then
+            printf '%s' "$TG_BOT_TOKEN" | npx --yes wrangler@4 secret put BOT_TOKEN -c wrangler.ci.toml
+          fi
+          if [ -n "$TG_OWNER_ID" ]; then
+            printf '%s' "$TG_OWNER_ID" | npx --yes wrangler@4 secret put OWNER_ID -c wrangler.ci.toml
+          fi
+          if [ -n "$WEBHOOK_SECRET" ]; then
+            printf '%s' "$WEBHOOK_SECRET" | npx --yes wrangler@4 secret put WEBHOOK_SECRET -c wrangler.ci.toml
+          fi
+
       - name: Resolve webhook URL
         id: hook
         run: |
