@@ -7,6 +7,20 @@
 
 ---
 
+## [v1.1.9.1] - 2026-11-19 (fork: jiozhaoyue/RelayGo)
+
+### 🛠 安全与修复
+* **安全：话题回复身份校验（P0）**：`handleGroupMessage` 增加 OWNER 校验——群话题内的回复、消息编辑转发与 `/ban`/`/unban` 命令仅限机器人所有者执行，防止群内其他成员冒充主人私信用户或篡改封禁状态。
+* **话题名防混淆**：`initializeUser` 自动创建的话题名追加用户 UID 后缀（总长仍 ≤128），同名用户不再难以区分。
+* **按钮解析修复**：`parseButtons` 无空格回退切分改为"从右往左找 '-' 且右侧满足协议白名单"，URL 自带连字符（如 `https://a-b.com/x-y`）不再被切错。
+
+### 🔧 自部署工具链（不影响上游行为）
+* 仓库内 `wrangler.toml` 保持上游脱敏模板；本地真实配置走 `wrangler.local.toml`（已 gitignore，永不入库），`deploy.sh` 全部 wrangler 调用统一走 `-c wrangler.local.toml`。
+* `deploy.sh` 支持自定义域名（`CUSTOM_DOMAIN`，规避 Telegram 对 `*.workers.dev` 的 TLS 证书验证失败）与 `WEBHOOK_SECRET` 防伪造验签（同步写入 Worker Secret 与 `setWebhook` 的 `secret_token`）。
+* 新增 GitHub Actions：`sync-upstream`（定时同步上游，冲突自动转 PR）与 `deploy`（推送 main 即部署 + 冒烟测试 + 失败自动回滚并 TG 通知），实现上游更新→fork→线上无缝流水线。
+
+---
+
 ## [v1.1.9] - 2026-11-08
 
 ### ✨ 新增功能

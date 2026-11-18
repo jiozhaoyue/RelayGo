@@ -1,7 +1,7 @@
 /**
  * RelayGo - 新一代 Telegram 私聊机器人
  * 项目地址: https://github.com/abcxyz-123456/RelayGo
- * 版本: 1.1.9 (Standalone)
+ * 版本: 1.1.9.1 (Standalone)
  * 官方频道：https://t.me/RelayGo
  * 当前版本可能仍不稳定，如遇到 BUG 请提交至 issues
  */
@@ -348,10 +348,15 @@ function parseButtons(input) {
                 text = item.substring(0, idx).trim();
                 url = item.substring(idx + separatorMatch[0].length).trim();
             } else {
-                const parts = item.split('-');
-                if (parts.length >= 2) {
-                    url = parts.pop().trim();
-                    text = parts.join('-').trim();
+                // 从右往左寻找 '-' 切点，要求右侧片段满足 URL 协议白名单：
+                // URL 自带连字符（如 https://a-b.com/x-y）时不会被误切
+                for (let i = item.lastIndexOf('-'); i >= 0; i = item.lastIndexOf('-', i - 1)) {
+                    const candidate = item.substring(i + 1).trim();
+                    if (/^(https?:\/\/|tg:\/\/)/i.test(candidate)) {
+                        text = item.substring(0, i).trim();
+                        url = candidate;
+                        break;
+                    }
                 }
             }
 
@@ -400,7 +405,7 @@ export default {
                 ctx.waitUntil(handleUpdate(env, update, ctx));
                 return jsonResponse({ ok: true });
             }
-            return jsonResponse({ status: 'running', version: '1.1.9 (Standalone)' });
+            return jsonResponse({ status: 'running', version: '1.1.9.1 (Standalone)' });
         } catch (e) {
             ctx.waitUntil(reportError(env, e, "Main Fetch Loop"));
             return errorResponse(e.message);
@@ -779,7 +784,7 @@ async function handleOwnerMenu(env, msg, ctx) {
 
     if (text === '/start') {
         await ensureCommandsSynced(env, token, String(chatId), ctx);
-        return tgRequest(token, 'sendMessage', { chat_id: chatId, text: `👋 您好，机器人管理员！\n\n您看到此消息说明机器人已成功启动。\n\n当前版本：1.1.9 (Standalone) \n发送 /menu 显示管理菜单`, parse_mode: 'HTML', reply_markup: { inline_keyboard: [[{ text: '查看帮助文档', url: 'https://t.me/RelayGo/14' }]] } });
+        return tgRequest(token, 'sendMessage', { chat_id: chatId, text: `👋 您好，机器人管理员！\n\n您看到此消息说明机器人已成功启动。\n\n当前版本：1.1.9.1 (Standalone) \n发送 /menu 显示管理菜单`, parse_mode: 'HTML', reply_markup: { inline_keyboard: [[{ text: '查看帮助文档', url: 'https://t.me/RelayGo/14' }]] } });
     }
 
     if (text === '/ping' || text.startsWith('/ping@')) {
@@ -1056,6 +1061,9 @@ async function handleGroupMessage(env, msg, isEdited = false) {
     }
     if (!userId) return;
 
+    // 安全校验：仅机器人所有者可在话题内回复或执行命令，防止群内其他成员冒充
+    if (!msg.from || String(msg.from.id) !== String(env.OWNER_ID)) return;
+
     if (msg.text && msg.text.startsWith('/')) {
         if (isEdited) return;
         const topicCmd = msg.text.split('@')[0].trim();
@@ -1286,8 +1294,9 @@ async function initializeUser(env, groupId, msg, userId, token, options = {}) {
     if (!groupId) return tgRequest(token, 'sendMessage', { chat_id: userId, text: "⚠️ 机器人未绑定群组" });
 
     try {
-        // 创建 Topic
-        const name = `${msg.from.first_name}`.trim().slice(0, 128) || `User ${userId}`;
+        // 创建 Topic（追加 UID 后缀，避免同名用户话题混淆；总长不超过 128）
+        const baseName = `${msg.from.first_name}`.trim().slice(0, 112) || `User ${userId}`;
+        const name = `${baseName} (${userId})`;
         const newTopic = await tgRequest(token, 'createForumTopic', { chat_id: groupId, name: name });
 
         if (!newTopic.ok) {

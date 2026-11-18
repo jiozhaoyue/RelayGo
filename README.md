@@ -82,6 +82,14 @@ RelayGo 基于 Telegram Topics 机制实现「私聊 → 群组话题」的消�
 - 反馈收集机器人
 - 社群接待机器人
 
+## 🔒 自定义域名（必需）与安全加固
+
+部署本机器人时，请务必了解以下几点（详细说明见 [DEPLOY.md](https://github.com/abcxyz-123456/RelayGo/blob/main/DEPLOY.md) ）：
+
+- **必须使用自有域名**：Telegram 服务器对 `*.workers.dev` 域名存在 TLS 证书验证失败问题，直接把 webhook 指向 workers.dev 域名会导致用户消息无法送达。请准备一个自有域名（如 `bot.example.com`）并托管到 Cloudflare，在 `secrets.env` 中填写 `CUSTOM_DOMAIN`，一键部署脚本会自动完成域名路由绑定与 webhook 设置。
+- **建议设置 `WEBHOOK_SECRET`**：用于校验 webhook 请求确实来自 Telegram 服务器，防止伪造请求。设置后，部署脚本会自动在 `setWebhook` 时携带 `secret_token` 参数。
+- **本地配置与公开模板分离**：仓库中的 `wrangler.toml` 是干净的公开模板；真实部署配置（KV id、自定义域名路由等）由 `deploy.sh` 自动生成到 `wrangler.local.toml`。该文件与 `secrets.env` 均已被 `.gitignore` 排除，永远不会提交到仓库。
+
 ## 🛠 技术栈
 
 - JavaScript

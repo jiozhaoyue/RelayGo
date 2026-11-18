@@ -3,3 +3,9 @@
 *.backup.*
 *.backup*
 
+# 本地部署配置与密钥（脱敏：真实配置绝不提交）
+node_modules/
+.wrangler/
+secrets.env
+wrangler.local.toml
+

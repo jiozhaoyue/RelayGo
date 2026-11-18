@@ -1,0 +1,102 @@
+name: Sync upstream
+
+# 定时从上游 abcxyz-123456/RelayGo 同步到本 fork 的 main：
+# 1. 可快进(fast-forward) → 直接推送，随后 Deploy workflow 自动部署
+# 2. 有分叉但能自动合并 → 产生 merge commit 推送
+# 3. 有冲突 → 拉出 sync/* 分支并开 PR，等人工处理
+on:
+  schedule:
+    - cron: "17 */6 * * *" # 每 6 小时
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "同步模式：auto=能合就合并推送；pr=只开 PR 不直接推送"
+        required: false
+        default: "auto"
+        type: choice
+        options: [auto, pr]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      UPSTREAM_REPO: https://github.com/abcxyz-123456/RelayGo.git
+      TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+      TG_OWNER_ID: ${{ secrets.TG_OWNER_ID }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure git
+        run: |
+          git config user.name "relaygo-sync-bot"
+          git config user.email "relaygo-sync-bot@users.noreply.github.com"
+          git remote add upstream "$UPSTREAM_REPO"
+          git fetch upstream main
+
+      - name: Show incoming upstream commits
+        run: |
+          COUNT=$(git rev-list --count HEAD..upstream/main)
+          echo "上游待同步提交数: $COUNT"
+          git log --oneline HEAD..upstream/main || true
+          echo "COUNT=$COUNT" >> "$GITHUB_ENV"
+
+      - name: Fast-forward merge (clean case)
+        id: ff
+        if: env.COUNT != '0' && inputs.mode != 'pr'
+        run: |
+          git merge --ff-only upstream/main
+          git push origin main
+          echo "RESULT=fast-forward" >> "$GITHUB_ENV"
+
+      - name: Regular merge (diverged, auto-mergeable)
+        id: merge
+        if: env.COUNT != '0' && inputs.mode != 'pr' && steps.ff.outcome == 'skipped'
+        run: |
+          git merge upstream/main --no-edit -m "chore(sync): merge upstream/main $(date -u +%Y-%m-%d)"
+          git push origin main
+          echo "RESULT=merge-commit" >> "$GITHUB_ENV"
+
+      - name: Conflict fallback → open PR
+        id: pr
+        if: >-
+          (env.COUNT != '0' && steps.ff.outcome == 'skipped' && steps.merge.outcome == 'skipped')
+          || inputs.mode == 'pr'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BRANCH="sync/upstream-$(date -u +%Y%m%d%H%M%S)"
+          git checkout -b "$BRANCH"
+          if git merge upstream/main --no-edit; then
+            git push origin "$BRANCH"
+            CONFLICTS="clean"
+          else
+            # 保留冲突现场，让 PR 里能直接看到需要手工解决的文件
+            git push origin "$BRANCH"
+            CONFLICTS="conflict"
+          fi
+          gh pr create \
+            --base main \
+            --head "$BRANCH" \
+            --title "chore(sync): 上游更新同步（$CONFLICTS）" \
+            --body "自动同步上游 main。模式：${{ inputs.mode || 'auto' }}，冲突状态：$CONFLICTS。${CONFLICTS == 'conflict' && '存在合并冲突，请手动解决后合并。' || '可直接合并，合并后 Deploy workflow 会自动部署。'}"
+          echo "RESULT=pr($BRANCH)" >> "$GITHUB_ENV"
+
+      - name: Notify owner via Telegram
+        if: env.COUNT != '0' && env.TG_BOT_TOKEN != '' && env.TG_OWNER_ID != ''
+        run: |
+          curl -s --max-time 20 "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage" \
+            -H "Content-Type: application/json" \
+            -d "{\"chat_id\":\"${TG_OWNER_ID}\",\"text\":\"🔄 RelayGo 上游同步：${COUNT} 个提交 → ${RESULT:-no-op}\"}" || true
+
+      - name: Summary
+        run: echo "同步结果：${RESULT:-no-op}（上游提交数 ${COUNT:-0}）" >> "$GITHUB_STEP_SUMMARY"

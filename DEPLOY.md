@@ -64,6 +64,8 @@
 https://api.telegram.org/bot<你的token>/setWebhook?url=https://<你的worker域名>/webhook
 ```
 
+> **提示（必需）**：Telegram 对 `*.workers.dev` 域名存在 TLS 证书验证失败问题，`<你的worker域名>` 请使用自有域名而非 workers.dev 域名，详见下文「八、自定义域名（必需）与安全加固」。
+
 > **提示（可选安全加固）**：若在第五步配置了 `WEBHOOK_SECRET`，请在 setWebhook 链接末尾附加 `&secret_token=<你的WEBHOOK_SECRET>`，例如：
 > ```
 > https://api.telegram.org/bot<你的token>/setWebhook?url=https://<你的worker域名>/webhook&secret_token=<你的WEBHOOK_SECRET>
@@ -84,6 +86,31 @@ https://api.telegram.org/bot123456:ABCDEFG/setWebhook?url=https://relaygobot.exa
 一般情况下，机器人会自动绑定群组。如果自动绑定没有生效，请在群组中发送 `/bind` 命令手动绑定。
 
 一切准备就绪，可以开始使用了！
+
+## 八、自定义域名（必需）与安全加固
+
+### 1. 自定义域名（必需）
+
+Telegram 服务器访问 webhook 时，对 `*.workers.dev` 域名存在 TLS 证书验证失败（`certificate verify failed`）问题：直接使用 workers.dev 域名，用户消息将无法送达机器人。因此**必须为 Worker 绑定一个自有域名**（如 `bot.example.com`，需已托管在你的 Cloudflare 账号下）：
+
+* **一键部署脚本（推荐）**：把 `secrets.example` 复制为 `secrets.env`，在 `CUSTOM_DOMAIN=` 后填写你的域名，然后运行 `bash deploy.sh`，脚本会自动完成域名路由绑定、Secret 写入与 webhook 设置。
+* **手动部署**：前往 `Cloudflare Dashboard` -> `Workers & Pages` -> `relaygobot` -> `Settings` -> `Domains & Routes`（`域与路由`），添加自定义域，并在第六步的 setWebhook 链接中使用该域名。
+
+### 2. WEBHOOK_SECRET（建议设置）
+
+为防止伪造的 webhook 请求，强烈建议设置 `WEBHOOK_SECRET`：
+
+* 填入一个强随机字符串，格式仅允许 `A-Za-z0-9_-` 字符，可用 `openssl rand -hex 32` 生成。
+* Worker 收到 webhook 请求时，会校验请求头 `X-Telegram-Bot-Api-Secret-Token` 是否与该密钥一致，不一致则拒绝（未设置时向下兼容，不做校验）。
+* 使用一键部署脚本时，脚本会自动写入该 Secret，并在 setWebhook 链接末尾附加 `&secret_token=<你的WEBHOOK_SECRET>`。
+
+### 3. wrangler.local.toml 本地配置机制
+
+仓库中的 `wrangler.toml` 是干净的公开模板（不含任何个人配置）。使用一键部署脚本时：
+
+* 首次运行 `deploy.sh` 会以 `wrangler.toml` 为模板，自动生成 `wrangler.local.toml` 作为本地真实部署配置：写入自动创建并回填的 KV 绑定 id，以及来自 `CUSTOM_DOMAIN` 的域名路由。
+* 所有 wrangler 命令（deploy / kv / secret）均以 `-c wrangler.local.toml` 执行；KV id 只回填到 `wrangler.local.toml`，**永远不会改动公开模板 `wrangler.toml`**。
+* `wrangler.local.toml` 与 `secrets.env` 均已被 `.gitignore` 排除，真实配置不会进入仓库。如需重新生成，删除 `wrangler.local.toml` 后重新运行脚本即可。
 
 -----
 
