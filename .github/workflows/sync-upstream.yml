@@ -1,9 +1,11 @@
 name: Sync upstream
 
 # 定时从上游 abcxyz-123456/RelayGo 同步到本 fork 的 main：
-# 1. 可快进(fast-forward) → 直接推送，随后 Deploy workflow 自动部署
-# 2. 有分叉但能自动合并 → 产生 merge commit 推送
-# 3. 有冲突 → 拉出 sync/* 分支并开 PR，等人工处理
+# 1. 可快进(fast-forward) → 直接推送 main
+# 2. 有分叉但能自动合并 → 产生 merge commit 推送 main
+# 3. 有冲突 → 把上游 main 推为 sync/* 分支并开 PR，等人工处理
+# 注意：GITHUB_TOKEN 的 push 不会触发其它工作流，
+#       因此同步成功后需显式 dispatch deploy 工作流完成自动部署。
 on:
   schedule:
     - cron: "17 */6 * * *" # 每 6 小时
@@ -19,6 +21,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  actions: write
 
 concurrency:
   group: sync-upstream
@@ -58,38 +61,50 @@ jobs:
           git push origin main
           echo "RESULT=fast-forward" >> "$GITHUB_ENV"
 
-      - name: Regular merge (diverged, auto-mergeable)
+      - name: Merge commit (diverged) / conflict fallback → PR
         id: merge
-        if: env.COUNT != '0' && inputs.mode != 'pr' && steps.ff.outcome == 'skipped'
-        run: |
-          git merge upstream/main --no-edit -m "chore(sync): merge upstream/main $(date -u +%Y-%m-%d)"
-          git push origin main
-          echo "RESULT=merge-commit" >> "$GITHUB_ENV"
-
-      - name: Conflict fallback → open PR
-        id: pr
-        if: >-
-          (env.COUNT != '0' && steps.ff.outcome == 'skipped' && steps.merge.outcome == 'skipped')
-          || inputs.mode == 'pr'
+        if: env.COUNT != '0' && inputs.mode != 'pr' && steps.ff.outcome == 'failure'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           BRANCH="sync/upstream-$(date -u +%Y%m%d%H%M%S)"
-          git checkout -b "$BRANCH"
-          if git merge upstream/main --no-edit; then
-            git push origin "$BRANCH"
-            CONFLICTS="clean"
+          if git merge upstream/main --no-edit -m "chore(sync): merge upstream/main $(date -u +%Y-%m-%d)"; then
+            git push origin main
+            echo "RESULT=merge-commit" >> "$GITHUB_ENV"
           else
-            # 保留冲突现场，让 PR 里能直接看到需要手工解决的文件
-            git push origin "$BRANCH"
-            CONFLICTS="conflict"
+            git merge --abort || true
+            # 冲突：直接把上游 main 推为分支（PR 里能完整看到上游提交与冲突文件）
+            git push origin "upstream/main:refs/heads/${BRANCH}"
+            gh pr create \
+              --base main \
+              --head "$BRANCH" \
+              --title "chore(sync): 上游更新同步（存在合并冲突）" \
+              --body "自动同步上游 main 检测到合并冲突，请手动解决后合并；合并后 Deploy 工作流会自动部署。"
+            echo "RESULT=pr-conflict(${BRANCH})" >> "$GITHUB_ENV"
           fi
+
+      - name: PR-only mode
+        id: prmode
+        if: inputs.mode == 'pr' && env.COUNT != '0'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BRANCH="sync/upstream-$(date -u +%Y%m%d%H%M%S)"
+          git push origin "upstream/main:refs/heads/${BRANCH}"
           gh pr create \
             --base main \
             --head "$BRANCH" \
-            --title "chore(sync): 上游更新同步（$CONFLICTS）" \
-            --body "自动同步上游 main。模式：${{ inputs.mode || 'auto' }}，冲突状态：$CONFLICTS。${CONFLICTS == 'conflict' && '存在合并冲突，请手动解决后合并。' || '可直接合并，合并后 Deploy workflow 会自动部署。'}"
-          echo "RESULT=pr($BRANCH)" >> "$GITHUB_ENV"
+            --title "chore(sync): 上游更新同步（pr 模式）" \
+            --body "pr 模式同步上游 main（${COUNT} 个提交），请审查后合并；合并后 Deploy 工作流会自动部署。"
+          echo "RESULT=pr(${BRANCH})" >> "$GITHUB_ENV"
+
+      - name: Trigger deploy workflows (GITHUB_TOKEN push 不会自动触发)
+        if: env.RESULT == 'fast-forward' || env.RESULT == 'merge-commit'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run deploy.yml --ref main
+          gh workflow run deploy-bot2.yml --ref main || echo "::warning::deploy-bot2.yml 触发失败（可能未配置 bot2）"
 
       - name: Notify owner via Telegram
         if: env.COUNT != '0' && env.TG_BOT_TOKEN != '' && env.TG_OWNER_ID != ''

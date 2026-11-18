@@ -90,6 +90,39 @@ RelayGo 基于 Telegram Topics 机制实现「私聊 → 群组话题」的消�
 - **建议设置 `WEBHOOK_SECRET`**：用于校验 webhook 请求确实来自 Telegram 服务器，防止伪造请求。设置后，部署脚本会自动在 `setWebhook` 时携带 `secret_token` 参数。
 - **本地配置与公开模板分离**：仓库中的 `wrangler.toml` 是干净的公开模板；真实部署配置（KV id、自定义域名路由等）由 `deploy.sh` 自动生成到 `wrangler.local.toml`。该文件与 `secrets.env` 均已被 `.gitignore` 排除，永远不会提交到仓库。
 
+## 🔄 CI/CD：上游自动同步与多实例部署
+
+本 fork 内置三套 GitHub Actions（`.github/workflows/`），实现"上游更新 → fork → 线上实例"的无人值守流水线：
+
+### sync-upstream（上游同步）
+
+- 每 6 小时定时（可手动触发）从上游拉取 main：
+  - 能快进或可自动合并 → 直接推送到 fork 的 `main`
+  - 存在合并冲突 → 自动把上游提交推为 `sync/*` 分支并开 PR，人工解决后合并
+- 手动触发时可选 `pr` 模式：只开 PR 不直接推送（最保守的审查优先策略）
+
+### deploy / deploy-bot2（自动部署）
+
+- 监听 `main` 的 push（含同步工作流带来的更新），自动：
+  1. 用仓库 secrets 现场生成部署配置（真实 Worker 名 / KV id / 自定义域名永不入库）
+  2. `wrangler deploy` 部署 + 同步 Worker Secrets（`BOT_TOKEN` / `OWNER_ID` / `WEBHOOK_SECRET`）
+  3. `setWebhook`（带 `secret_token` 验签）
+  4. 冒烟测试（Worker 根路径健康检查）
+  5. 失败自动 `wrangler rollback` 回滚上一版本，并通过 Telegram 通知管理员
+
+### 多实例扩展
+
+每个实例 = 一个独立 Worker + 独立 KV 命名空间 + 独立自定义域名 + 独立 Bot Token。新增实例只需三步：
+
+1. 创建 GitHub Environment（如 `bot3`），写入 `WORKER_NAME`、`KV_NAMESPACE_ID`、`CUSTOM_DOMAIN`、`WEBHOOK_SECRET`、`TG_BOT_TOKEN`、`TG_OWNER_ID` 六个 environment secrets（`CLOUDFLARE_API_TOKEN` 可复用仓库级）
+2. 复制 `deploy-bot2.yml` 为 `deploy-bot3.yml`，把 `environment:` 改为 `bot3`
+3. 推送即部署
+
+### secrets 安全边界
+
+- 第三方 PR 不会获得任何 secrets（工作流只监听 `push` / `schedule`，不监听 `pull_request`）
+- 仓库级与 environment 级 secrets 全部加密，仅 Actions 运行时可见
+
 ## 🛠 技术栈
 
 - JavaScript
