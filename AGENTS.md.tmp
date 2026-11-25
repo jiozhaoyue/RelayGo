@@ -1,0 +1,33 @@
+> status: draft / 待主人合并的指针段章
+> evidence_level: 契约原文直引 + 本仓文件实测
+> gaps: AGENTS.md 本身未创建（本文件为 .tmp，按任务书仅供主人合并）；无其它未完成项
+> 证据清单: 5仓施工总契约.md:14/80/121-129；worker.js:1-7/10/281-667/389-390；RelayGo 根目录实测（无 AGENTS.md）
+
+# RelayGo · AGENTS.md 指针段章（待合并）
+
+> 本文件是 AGENTS.md.tmp，**待主人合并**用。经实测 RelayGo 根目录当前不存在 AGENTS.md，故保留本 .tmp 供主人审阅后合并；本文件不进入正式生效状态。
+> 本仓规则真源在共享总契约，**本文件不复制规则**，只放指针。
+
+## 一、本仓定位
+
+- 本仓是 **第②仓 `RelayGo`**，职责 = **私聊转发 Bot**（纯 Cloudflare Workers + KV）。
+- 现网资产：`worker.js`（1350 行单文件 Workers，正在运行）；已有 CI。
+- 硬约束：**禁止修改 worker.js 的业务逻辑**；本仓无需迁出任何现网源码。
+
+## 二、规则真源与指针（单一真源 + 指针）
+
+1. **共享总契约（本仓规则唯一真源）**：
+   `D:/Repo/Telegram-repo/TG-ADSkiller_bot/.trellis/research/_t3-relay-v3/5仓施工总契约.md`
+2. **第⑤仓三份共享契约（单一真源，唯一一份在第⑤仓）**：
+   - `D:/Repo/Telegram-repo/TG-Center/contract/config.schema.json`
+   - `D:/Repo/Telegram-repo/TG-Center/contract/capability-manifest.json`
+   - `D:/Repo/Telegram-repo/TG-Center/contract/cross-bot-api.openapi.yaml`
+3. **本仓后端约定与 spec 索引**：`.trellis/spec/backend/index.md`
+4. **本仓研究骨架**：`.trellis/research/README.md`
+
+> 凡本文件与共享总契约冲突，一律以共享总契约为准；本文件不重复、不改写任何规则条文。
+
+## 三、依赖纪律
+
+- 本仓不 import 第⑤仓 `shared/ts-core` 等库；只通过中心 API（`cross-bot-api.openapi.yaml` 定义的端点）与中心交互。
+- 反向依赖禁令与 spec 语言（中文）详见 `.trellis/spec/backend/index.md`。
